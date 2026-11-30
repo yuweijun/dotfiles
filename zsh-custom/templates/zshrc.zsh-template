@@ -4,13 +4,12 @@ export ZSH=~/.oh-my-zsh
 
 ZSH_THEME="powerlevel10k"
 
-plugins=(aliases
-    alias-finder
+plugins=(
+    aliases
     dircolors
     env
     fzf
     git
-    mycli
     nvm
     tmux
     virtualenv

@@ -22,8 +22,6 @@ else
 fi
 
 if [ ! -e "${HOME}/.after.vimrc" ]; then
-    echo "let g:airline_powerline_fonts=0" > "${HOME}/.after.vimrc"
-
     ln -sfn "${DIR}/vim" ~/.vim
     mkdir -p ~/.config/nvim ~/.local/share/nvim/site
     mkdir -p ~/.vim/tmp/backup ~/.vim/tmp/swap ~/.vim/tmp/undo
