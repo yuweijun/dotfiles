@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install OMZ + Starship + Vim/Neovim + vim-plug, backing up and replacing their configuration.
 # Installs missing tools only; reuses existing plugins.
-# Usage: bash omz-starship-vim.sh [--skip-packages]
+# Usage: bash install.sh [--skip-packages]
 set -euo pipefail
 
 log() { printf '\n%s\n' "$*"; }
@@ -13,9 +13,11 @@ for arg in "$@"; do
     --skip-packages) skip_packages=true ;;
     -h|--help)
       printf '%s\n' \
-        'Usage: bash omz-starship-vim.sh [--skip-packages]' \
-        'Backs up and replaces Zsh/Vim/Neovim/Starship configuration; uses 9 OMZ plugins (+ brew on macOS when available) and 5 shared editor plugins.' \
-        'Starship: official Pastel Powerline preset with transparent second-line input.' \
+        'Usage: bash install.sh [--skip-packages]' \
+        'Backs up and replaces Zsh/Vim/Neovim/Starship configuration; uses 9 OMZ plugins (+ brew on macOS when available) and 14 shared editor plugins.' \
+        'Starship: original true-color preset when supported, otherwise the Linux ANSI 256-color preset.' \
+        'Vim: Linux Molokai settings and 14 shared plugins; termguicolors stays disabled.' \
+        'GitHub downloads try GITHUB_PROXIES (space-separated URL prefixes) before GitHub directly.' \
         'All components are optional; failures skip affected integrations. --skip-packages skips installation.' \
         'Does not change your login shell. Start Zsh with: exec zsh'
       exit 0 ;;
@@ -26,13 +28,84 @@ done
 # SETUP_HOME permits isolated validation without changing the HOME variable.
 setup_home="${SETUP_HOME:-$HOME}"
 [[ "$setup_home" = /* && "$setup_home" != / ]] || die 'SETUP_HOME must be an absolute home-directory path.'
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$setup_home"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/omz-starship-vim.XXXXXXXX")
 trap 'rm -r -- "$work_dir"' EXIT
 
+# Override with space-separated proxy prefixes; an empty value uses GitHub directly.
+github_proxies=()
+read -r -a github_proxies <<< "${GITHUB_PROXIES-https://ghfast.top https://gh-proxy.com}"
+
+github_urls() {
+  local url="$1" proxy
+  case "$url" in
+    https://github.com/*|https://raw.githubusercontent.com/*)
+      if [[ ${#github_proxies[@]} -gt 0 ]]; then
+        for proxy in "${github_proxies[@]}"; do
+          printf '%s/%s\n' "${proxy%/}" "$url"
+        done
+      fi
+      ;;
+  esac
+  printf '%s\n' "$url"
+}
+
 download() {
-  curl --fail --location --silent --show-error --retry 2 \
-    --connect-timeout 15 --max-time 180 "$1" -o "$2"
+  local url="$1" out="$2" candidate
+  while IFS= read -r candidate; do
+    log "Downloading $candidate"
+    if curl --fail --location --progress-bar --show-error --retry 1 \
+      --connect-timeout 15 --max-time 180 --speed-limit 1024 --speed-time 30 \
+      "$candidate" -o "$out"; then
+      return 0
+    fi
+    rm -f -- "$out"
+    log 'NOTE: Download failed; trying the next source.'
+  done < <(github_urls "$url")
+  return 1
+}
+
+git_clone() {
+  local repo_url="$1" dest="$2" candidate stage
+  # Never remove an existing checkout. Each attempt owns a fresh temporary directory.
+  [[ ! -e "$dest" && ! -L "$dest" ]] || return 1
+  while IFS= read -r candidate; do
+    stage=$(mktemp -d "$work_dir/git-clone.XXXXXXXX") || return 1
+    log "Cloning $candidate"
+    if GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 \
+      clone --depth=1 --progress "$candidate" "$stage/repo"; then
+      # Keep future updates independent of the proxy used during installation.
+      if git -C "$stage/repo" remote set-url origin "$repo_url" && \
+        mv "$stage/repo" "$dest"; then
+        rm -rf -- "$stage"
+        return 0
+      fi
+    fi
+    rm -rf -- "$stage"
+    log 'NOTE: Clone failed; trying the next source.'
+  done < <(github_urls "$repo_url")
+  return 1
+}
+
+terminal_supports_truecolor() {
+  local capabilities colors
+  case "${COLORTERM:-}" in
+    truecolor|24bit) return 0 ;;
+  esac
+  case "${TERM:-}" in
+    *-direct|*truecolor*|*24bit*) return 0 ;;
+  esac
+  if command -v infocmp >/dev/null && capabilities=$(infocmp -1 -x "${TERM:-}" 2>/dev/null); then
+    if [[ "$capabilities" =~ (^|[[:space:]])(RGB|Tc)(,|=|#) ]] || \
+      [[ "$capabilities" == *setrgbf=* && "$capabilities" == *setrgbb=* ]]; then
+      return 0
+    fi
+  fi
+  if command -v tput >/dev/null && colors=$(tput colors 2>/dev/null); then
+    [[ "$colors" =~ ^[0-9]+$ ]] && [[ "$colors" -ge 16777216 ]] && return 0
+  fi
+  return 1
 }
 
 run_privileged() {
@@ -68,7 +141,7 @@ install_brew() {
 }
 
 install_packages() {
-  local missing=() tool package
+  local missing=() tool package arch starship_tarball starship_url
   for tool in zsh git curl vim nvim fzf tmux; do
     command -v "$tool" >/dev/null || missing+=("${tool/nvim/neovim}")
   done
@@ -122,8 +195,25 @@ install_packages() {
       fi
       if ! command -v starship >/dev/null && [[ ! -x "$setup_home/.local/bin/starship" ]]; then
         mkdir -p "$setup_home/.local/bin"
-        download https://starship.rs/install.sh "$work_dir/starship-install.sh" || return 1
-        sh "$work_dir/starship-install.sh" --yes --bin-dir "$setup_home/.local/bin" || return 1
+        case "$(uname -m)" in
+          x86_64|amd64) arch=x86_64 ;;
+          aarch64|arm64) arch=aarch64 ;;
+          *) log "NOTE: Unsupported architecture for Starship: $(uname -m)."; return 1 ;;
+        esac
+        starship_tarball="starship-${arch}-unknown-linux-musl.tar.gz"
+        starship_url="https://github.com/starship/starship/releases/latest/download/${starship_tarball}"
+        if download "$starship_url" "$work_dir/$starship_tarball"; then
+          if tar -xzf "$work_dir/$starship_tarball" -C "$work_dir" && [[ -f "$work_dir/starship" ]]; then
+            mv "$work_dir/starship" "$setup_home/.local/bin/starship" || return 1
+            chmod +x "$setup_home/.local/bin/starship" || return 1
+          else
+            log 'NOTE: Failed to extract Starship tarball.'
+            return 1
+          fi
+        else
+          log 'NOTE: Failed to download Starship tarball.'
+          return 1
+        fi
       fi
       ;;
     *) return 1 ;;
@@ -133,27 +223,62 @@ install_packages() {
 # Pastel Powerline icons/separators require a Nerd Font in the terminal.
 install_font() {
   local font_dir face file changed=false
+  # 优先检查本地可能存在的 Mono 版本或通用版本
+  local local_font_mono="$script_dir/nerd-fonts/Hack Regular Nerd Font Complete Mono.ttf"
+  local local_font="$script_dir/nerd-fonts/Hack Regular Nerd Font Complete.ttf"
+
   case "$(uname -s)" in
     Darwin)
+      if [[ -s "$local_font_mono" ]]; then
+        log "Found local font: $local_font_mono. Installing without downloading..."
+        mkdir -p "$setup_home/Library/Fonts" || return 1
+        cp "$local_font_mono" "$setup_home/Library/Fonts/" || return 1
+        return 0
+      elif [[ -s "$local_font" ]]; then
+        log "Found local font: $local_font. Installing without downloading..."
+        mkdir -p "$setup_home/Library/Fonts" || return 1
+        cp "$local_font" "$setup_home/Library/Fonts/" || return 1
+        return 0
+      fi
+
       command -v brew >/dev/null || return 1
-      if ! brew list --cask font-jetbrains-mono-nerd-font >/dev/null 2>&1; then
-        brew install --cask font-jetbrains-mono-nerd-font || return 1
+      if ! brew list --cask font-hack-nerd-font >/dev/null 2>&1; then
+        brew install --cask font-hack-nerd-font || return 1
       fi
       ;;
     Linux)
-      font_dir="$setup_home/.local/share/fonts/JetBrainsMonoNerdFontMono"
+      font_dir="$setup_home/.local/share/fonts/HackNerdFont"
+
+      if [[ -s "$local_font_mono" ]]; then
+        log "Found local font: $local_font_mono. Installing without downloading..."
+        mkdir -p "$font_dir" || return 1
+        cp "$local_font_mono" "$font_dir/HackNerdFontMono-Regular.ttf" || return 1
+        if command -v fc-cache >/dev/null; then
+          fc-cache -f "$font_dir" || return 1
+        fi
+        return 0
+      elif [[ -s "$local_font" ]]; then
+        log "Found local font: $local_font. Installing without downloading..."
+        mkdir -p "$font_dir" || return 1
+        cp "$local_font" "$font_dir/HackNerdFont-Regular.ttf" || return 1
+        if command -v fc-cache >/dev/null; then
+          fc-cache -f "$font_dir" || return 1
+        fi
+        return 0
+      fi
+
+      # 如果本地没找到，走线上下载逻辑
       mkdir -p "$font_dir" || return 1
-      # Fetch only four terminal faces, rather than the complete font archive.
       for face in Regular Bold Italic BoldItalic; do
-        file="JetBrainsMonoNerdFontMono-$face.ttf"
+        file="HackNerdFont-$face.ttf"
         if [[ ! -s "$font_dir/$file" ]]; then
-          download "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/JetBrainsMono/Ligatures/$file" "$work_dir/$file" || return 1
+          download "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/Hack/$face/$file" "$work_dir/$file" || return 1
           mv "$work_dir/$file" "$font_dir/$file" || return 1
           changed=true
         fi
       done
       if [[ ! -s "$font_dir/OFL.txt" ]]; then
-        download 'https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/JetBrainsMono/Ligatures/OFL.txt' "$work_dir/OFL.txt" || return 1
+        download 'https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/Hack/OFL.txt' "$work_dir/OFL.txt" || return 1
         mv "$work_dir/OFL.txt" "$font_dir/OFL.txt" || return 1
       fi
       if $changed && command -v fc-cache >/dev/null; then
@@ -182,7 +307,7 @@ nerd_font_available() {
 
 unicode_fallback() {
   # Replace private-use font glyphs, keeping the preset's colors and layout.
-  sed -e 's//╭/g' -e 's//▶/g' \
+  sed -e 's/\\ue0b0/▶/g' -e 's//╭/g' -e 's//▶/g' \
       -e 's/󰈙/Docs/g' -e 's//Downloads/g' -e 's//Music/g' -e 's//Pictures/g' \
       -e 's//C/g' -e 's//C++/g' -e 's//Docker/g' -e 's//Elixir/g' \
       -e 's//Elm/g' -e 's//Git/g' -e 's//Go/g' -e 's//Haskell/g' \
@@ -224,7 +349,7 @@ fi
 
 if ! $skip_packages; then
   log 'Installing the Nerd Font for Pastel Powerline...'
-  if [[ $(uname -s) == Darwin ]] && ! $brew_ready; then
+  if [[ $(uname -s) == Darwin ]] && ! $brew_ready && [[ ! -s "$script_dir/nerd-fonts/Hack Regular Nerd Font Complete Mono.ttf" ]] && [[ ! -s "$script_dir/nerd-fonts/Hack Regular Nerd Font Complete.ttf" ]]; then
     log 'NOTE: Homebrew unavailable; skipping Nerd Font installation.'
   elif ! install_font; then
     log 'NOTE: Nerd Font installation failed; continuing setup.'
@@ -243,7 +368,7 @@ custom_plugins="$omz_dir/custom/plugins"
 omz_ready=false
 if command -v zsh >/dev/null; then
   if [[ ! -e "$omz_dir" ]] && command -v git >/dev/null; then
-    if git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$work_dir/oh-my-zsh"; then
+    if git_clone https://github.com/ohmyzsh/ohmyzsh.git "$work_dir/oh-my-zsh"; then
       mv "$work_dir/oh-my-zsh" "$omz_dir"
     else
       log 'NOTE: Oh My Zsh installation failed; using plain Zsh.'
@@ -265,7 +390,7 @@ install_omz_plugin() {
   command -v git >/dev/null || return 1
   [[ ! -e "$custom_plugins/$name" ]] || return 1
   mkdir -p "$custom_plugins" || return 1
-  git clone --depth=1 "$repository" "$work_dir/$name" || return 1
+  git_clone "$repository" "$work_dir/$name" || return 1
   [[ -f "$work_dir/$name/$name.plugin.zsh" ]] || return 1
   mv "$work_dir/$name" "$custom_plugins/$name"
 }
@@ -306,7 +431,7 @@ for file in .zshrc .vimrc .vim/autoload/plug.vim .config/starship.toml .config/n
 done
 
 cat > "$work_dir/zshrc" <<'ZSHRC'
-# Generated by omz-starship-vim.sh. Previous configuration is backed up.
+# Generated by install.sh. Previous configuration is backed up.
 export PATH="$HOME/.local/bin:$PATH"
 if [[ "$OSTYPE" == darwin* ]] && ! command -v brew >/dev/null; then
   for brew_path in /opt/homebrew/bin/brew /usr/local/bin/brew; do
@@ -378,6 +503,9 @@ for plugin in aliases brew env git nvm z fzf tmux zsh-autosuggestions zsh-syntax
   fi
 done
 
+starship_colors='ANSI 256-color'
+if terminal_supports_truecolor; then
+  starship_colors='24-bit true color'
 cat > "$work_dir/starship.toml" <<'STARSHIP'
 "$schema" = 'https://starship.rs/config-schema.json'
 
@@ -477,7 +605,6 @@ style = "fg:#1B4332 bg:#FCA17D"
 format = '[ $symbol $branch ]($style)'
 
 [git_status]
-use_git_executable = true
 style = "fg:#1B4332 bg:#FCA17D"
 format = '[$all_status$ahead_behind ]($style)'
 
@@ -539,6 +666,153 @@ vimcmd_replace_one_symbol = '[❯](bold purple)'
 vimcmd_replace_symbol = '[❯](bold purple)'
 vimcmd_visual_symbol = '[❯](bold yellow)'
 STARSHIP
+else
+cat > "$work_dir/starship.toml" <<'STARSHIP'
+"$schema" = 'https://starship.rs/config-schema.json'
+
+format = """
+$os\
+$username\
+[\ue0b0](bg:204 fg:164)\
+$directory\
+[\ue0b0](fg:204 bg:216)\
+$git_branch\
+$git_status\
+[\ue0b0](fg:216 bg:110)\
+$c\
+$elixir\
+$elm\
+$golang\
+$gradle\
+$haskell\
+$java\
+$julia\
+$nodejs\
+$nim\
+$rust\
+$scala\
+[\ue0b0](fg:110 bg:30)\
+$docker_context\
+[\ue0b0 ](fg:30)\
+$line_break\
+$character\
+"""
+
+[username]
+show_always = true
+style_user = "bg:164"
+style_root = "bg:164"
+format = '[$user ]($style)'
+disabled = false
+
+[os]
+style = "bg:164"
+disabled = true
+
+[directory]
+style = "bg:204"
+format = "[ $path ]($style)"
+truncation_length = 3
+truncation_symbol = "…/"
+
+[directory.substitutions]
+"Documents" = "󰈙 "
+"Downloads" = " "
+"Music" = " "
+"Pictures" = " "
+
+[c]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[cpp]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[docker_context]
+symbol = " "
+style = "bg:30"
+format = '[ $symbol $context ]($style)'
+
+[elixir]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[elm]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[git_branch]
+symbol = ""
+style = "fg:22 bg:216"
+format = '[ $symbol $branch ]($style)'
+
+[git_status]
+style = "fg:22 bg:216"
+format = '[$all_status$ahead_behind ]($style)'
+
+[golang]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[gradle]
+style = "fg:226 bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[haskell]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[java]
+symbol = " "
+style = "fg:226 bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[julia]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[nodejs]
+symbol = ""
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[nim]
+symbol = "󰆥 "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[rust]
+symbol = ""
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[scala]
+symbol = " "
+style = "bg:110"
+format = '[ $symbol ($version) ]($style)'
+
+[line_break]
+disabled = false
+
+[character]
+format = '$symbol '
+success_symbol = '[❯](bold green)'
+error_symbol = '[❯](bold red)'
+vimcmd_symbol = '[❯](bold green)'
+vimcmd_replace_one_symbol = '[❯](bold purple)'
+vimcmd_replace_symbol = '[❯](bold purple)'
+vimcmd_visual_symbol = '[❯](bold yellow)'
+STARSHIP
+fi
+
 
 if ! $nerd_font; then
   unicode_fallback "$work_dir/starship.toml" > "$work_dir/starship-unicode.toml"
@@ -546,28 +820,40 @@ if ! $nerd_font; then
 fi
 
 cat > "$work_dir/vimrc" <<'VIMRC'
-" Generated by omz-starship-vim.sh. Previous configuration is backed up.
+" Generated by install.sh. Previous configuration is backed up.
 set nocompatible
 
 " Resolve paths from this vimrc so SETUP_HOME also isolates plugin installation.
 let s:vim_home = expand('<sfile>:p:h') . '/.vim'
 execute 'set runtimepath^=' . fnameescape(s:vim_home)
+
 if getfsize(s:vim_home . '/autoload/plug.vim') > 0
   call plug#begin(s:vim_home . '/plugged')
-Plug 'jiangmiao/auto-pairs'
-Plug 'junegunn/vim-easy-align'
-Plug 'tomasr/molokai'
-Plug 'tpope/vim-repeat'
-Plug 'tpope/vim-surround'
+  Plug 'jiangmiao/auto-pairs'
+  Plug 'Lokaltog/vim-easymotion'
+  Plug 'junegunn/vim-easy-align'
+  Plug 'ctrlpvim/ctrlp.vim'
+  Plug 'mileszs/ack.vim'
+  Plug 'scrooloose/nerdcommenter'
+  Plug 'scrooloose/nerdtree'
+  Plug 'tomasr/molokai'
+  Plug 'tpope/vim-endwise'
+  Plug 'tpope/vim-markdown'
+  Plug 'tpope/vim-repeat'
+  Plug 'tpope/vim-surround'
+  Plug 'tpope/vim-unimpaired'
+  Plug 'yuweijun/vim-monokai'
   call plug#end()
 endif
 
 filetype plugin indent on
 syntax enable
 set background=dark
-if has('termguicolors')
-  set termguicolors
-endif
+
+" 某些老旧终端（如 Mac Terminal.app）开启 termguicolors 可能导致主题全黑。
+" 如果颜色异常，可以取消下面这行的注释。
+" set termguicolors
+
 set number
 set hidden
 set expandtab
@@ -575,14 +861,12 @@ set tabstop=2
 set softtabstop=2
 set shiftwidth=2
 
-" First startup must also work before PlugInstall has fetched the theme.
-if !empty(globpath(&runtimepath, 'colors/molokai.vim'))
-  colorscheme molokai
-endif
+" 使用 silent! 防止未安装主题时启动报错中断
+silent! colorscheme molokai
 VIMRC
 
 cat > "$work_dir/nvim-init.vim" <<'NVIM'
-" Generated by omz-starship-vim.sh. Vim and Neovim share plugins and settings.
+" Generated by install.sh. Vim and Neovim share plugins and settings.
 execute 'source ' . fnameescape(fnamemodify(expand('<sfile>:p'), ':h:h:h') . '/.vimrc')
 NVIM
 
@@ -613,26 +897,46 @@ if command -v nvim >/dev/null; then
   mv "$work_dir/nvim-init.vim" "$setup_home/.config/nvim/init.vim"
 fi
 
-vim_plugins=(auto-pairs vim-easy-align molokai vim-repeat vim-surround)
-vim_plugins_ready=true
-for plugin in "${vim_plugins[@]}"; do
-  [[ -d "$setup_home/.vim/plugged/$plugin/.git" ]] || vim_plugins_ready=false
-done
-if $editor_ready && ! $vim_plugins_ready && [[ -s "$setup_home/.vim/autoload/plug.vim" ]]; then
+vim_repositories=(
+  jiangmiao/auto-pairs
+  Lokaltog/vim-easymotion
+  junegunn/vim-easy-align
+  ctrlpvim/ctrlp.vim
+  mileszs/ack.vim
+  scrooloose/nerdcommenter
+  scrooloose/nerdtree
+  tomasr/molokai
+  tpope/vim-endwise
+  tpope/vim-markdown
+  tpope/vim-repeat
+  tpope/vim-surround
+  tpope/vim-unimpaired
+  yuweijun/vim-monokai
+)
+if $editor_ready && [[ -s "$setup_home/.vim/autoload/plug.vim" ]]; then
   if command -v git >/dev/null; then
-    log 'Installing missing shared Vim/Neovim plugins...'
+    log 'Installing missing shared Vim/Neovim plugins through GitHub proxies...'
+    mkdir -p "$setup_home/.vim/plugged"
+    for repository in "${vim_repositories[@]}"; do
+      plugin="${repository##*/}"
+      if [[ -d "$setup_home/.vim/plugged/$plugin/.git" ]]; then
+        continue
+      fi
+      if ! git_clone "https://github.com/$repository.git" "$setup_home/.vim/plugged/$plugin"; then
+        log "NOTE: $plugin unavailable; continuing."
+      fi
+    done
+    # vim-plug discovers the cloned plugins on startup. Generate their help tags
+    # without letting PlugInstall bypass the proxy retry order for failed clones.
     vim_log="$backup_dir/PlugInstall.log"
     if command -v vim >/dev/null; then
       editor=(vim -Nu "$setup_home/.vimrc" -n -es -i NONE "-V1$vim_log")
     else
       editor=(nvim --headless -u "$setup_home/.config/nvim/init.vim" -i NONE "-V1$vim_log")
     fi
-    if ! "${editor[@]}" '+PlugInstall --sync' '+qa!'; then
-      log "NOTE: Editor plugin installation failed; see $vim_log."
+    if ! "${editor[@]}" '+silent! helptags ALL' '+qa!'; then
+      log "NOTE: Editor plugin verification failed; see $vim_log."
     fi
-    for plugin in "${vim_plugins[@]}"; do
-      [[ -d "$setup_home/.vim/plugged/$plugin/.git" ]] || log "NOTE: $plugin unavailable; continuing."
-    done
   else
     log 'NOTE: Git unavailable; skipping editor plugin downloads.'
   fi
@@ -646,8 +950,10 @@ fi
 log "Setup finished for available components. Previous configuration: $backup_dir"
 printf '%s\n' \
   'Unavailable tools/plugins were skipped; rerun later to install them.' \
-  'Vim/Neovim share five plugins. Manage with :PlugStatus / :PlugUpdate when vim-plug is available.' \
-  'Starship uses a transparent second-line ❯; missing Nerd Font uses Unicode fallback.'
+  'Vim/Neovim share 14 plugins. Manage with :PlugStatus / :PlugUpdate when vim-plug is available.' \
+  "Starship uses $starship_colors with a transparent second-line ❯."
 if $nerd_font; then
-  printf '%s\n' 'Terminal font: select JetBrainsMono Nerd Font Mono.'
+  printf '%s\n' 'Terminal font: select Hack Nerd Font in your terminal settings.'
+else
+  printf '%s\n' 'No Nerd Font found; Starship uses Unicode separators and text icons.'
 fi

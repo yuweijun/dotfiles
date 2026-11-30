@@ -4,6 +4,21 @@
     $ cd dotfiles
     $ ./install.sh
 
+The same installer, ./install.sh, supports macOS and Linux.
+Starship uses the original 24-bit colors when COLORTERM or terminfo reports true-color
+support, otherwise the Linux ANSI 256-color preset. Vim and Neovim share the Linux
+configuration: 14 vim-plug plugins, Molokai, and termguicolors disabled.
+
+GitHub repositories and files try https://ghfast.top and https://gh-proxy.com in order,
+then the original GitHub URL. Existing plugin checkouts are reused. Override the
+proxy list, or disable proxies, with:
+
+    $ GITHUB_PROXIES="https://your-proxy.example https://another-proxy.example" ./install.sh
+    $ GITHUB_PROXIES="" ./install.sh
+
+Use ./install.sh --skip-packages to skip tool/font installation. Configuration files
+are still backed up and replaced, and missing plugins are downloaded.
+
 # git submodule support problem for old git version
 
 ## update git on centos
