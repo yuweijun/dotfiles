@@ -2,24 +2,22 @@
 
 export ZSH=~/.oh-my-zsh
 
-ZSH_THEME="powerlevel9k.kiss"
+ZSH_THEME="powerlevel10k"
 
 plugins=(aliases
     alias-finder
     dircolors
+    env
     fzf
     git
-    kubectl
     mycli
     nvm
-    systemd
     tmux
     virtualenv
     z
     zsh-autosuggestions
     zsh-colors
     zsh-syntax-highlighting
-    env
 )
 
 source $ZSH/oh-my-zsh.sh
