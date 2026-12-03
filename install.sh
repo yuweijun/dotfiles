@@ -700,17 +700,17 @@ $character\
 
 [username]
 show_always = true
-style_user = "bg:164"
-style_root = "bg:164"
+style_user = "bg:164 fg:16"
+style_root = "bg:164 fg:16"
 format = '[$user ]($style)'
 disabled = false
 
 [os]
-style = "bg:164"
+style = "bg:164 fg:16"
 disabled = true
 
 [directory]
-style = "bg:204"
+style = "bg:204 fg:16"
 format = "[ $path ]($style)"
 truncation_length = 3
 truncation_symbol = "…/"
@@ -723,80 +723,80 @@ truncation_symbol = "…/"
 
 [c]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [cpp]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [docker_context]
 symbol = " "
-style = "bg:30"
+style = "bg:30 fg:231"
 format = '[ $symbol $context ]($style)'
 
 [elixir]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [elm]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [git_branch]
 symbol = ""
-style = "fg:22 bg:216"
+style = "fg:16 bg:216"
 format = '[ $symbol $branch ]($style)'
 
 [git_status]
-style = "fg:22 bg:216"
+style = "fg:16 bg:216"
 format = '[$all_status$ahead_behind ]($style)'
 
 [golang]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [gradle]
-style = "fg:226 bg:110"
+style = "fg:16 bg:110"
 format = '[ $symbol ($version) ]($style)'
 
 [haskell]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [java]
 symbol = " "
-style = "fg:226 bg:110"
+style = "fg:16 bg:110"
 format = '[ $symbol ($version) ]($style)'
 
 [julia]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [nodejs]
 symbol = ""
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [nim]
 symbol = "󰆥 "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [rust]
 symbol = ""
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [scala]
 symbol = " "
-style = "bg:110"
+style = "bg:110 fg:16"
 format = '[ $symbol ($version) ]($style)'
 
 [line_break]
