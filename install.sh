@@ -1,41 +1,45 @@
 #!/usr/bin/env bash
 # Install OMZ + Starship + Vim/Neovim + vim-plug, backing up and replacing their configuration.
 # Installs missing tools only; reuses existing plugins.
-# Usage: bash install.sh [--skip-packages]
-set -euo pipefail
+# Usage: bash install.sh [--skip-packages] [--offline]
+set -Eeuo pipefail
 
-log() { printf '\n%s\n' "$*"; }
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib/installer-common.sh
+source "$script_dir/lib/installer-common.sh"
+# shellcheck source=lib/git-clone.sh
+source "$script_dir/lib/git-clone.sh"
 
 skip_packages=false
+offline=false
 for arg in "$@"; do
   case "$arg" in
     --skip-packages) skip_packages=true ;;
+    --offline) offline=true; skip_packages=true ;;
     -h|--help)
       printf '%s\n' \
-        'Usage: bash install.sh [--skip-packages]' \
+        'Usage: bash install.sh [--skip-packages] [--offline]' \
         'Backs up and replaces Zsh/Vim/Neovim/Starship configuration; uses 9 OMZ plugins (+ brew on macOS when available) and 14 shared editor plugins.' \
         'Starship: original true-color preset when supported, otherwise the Linux ANSI 256-color preset.' \
         'Vim: Linux Molokai settings and 14 shared plugins; termguicolors stays disabled.' \
-        'GitHub downloads try GITHUB_PROXIES (space-separated URL prefixes) before GitHub directly.' \
-        'All components are optional; failures skip affected integrations. --skip-packages skips installation.' \
+        'Git clones try SSH first, then HTTPS. Downloads use GITHUB_PROXIES (space-separated URL prefixes) before GitHub directly.' \
+        '--skip-packages skips tools/fonts; --offline also disables all downloads.' \
+        'Optional download failures are reported; configuration failures exit nonzero.' \
         'Does not change your login shell. Start Zsh with: exec zsh'
       exit 0 ;;
     *) die "Unknown argument: $arg" ;;
   esac
 done
 
-# SETUP_HOME permits isolated validation without changing the HOME variable.
-setup_home="${SETUP_HOME:-$HOME}"
-[[ "$setup_home" = /* && "$setup_home" != / ]] || die 'SETUP_HOME must be an absolute home-directory path.'
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-mkdir -p "$setup_home"
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/omz-starship-vim.XXXXXXXX")
-trap 'rm -r -- "$work_dir"' EXIT
+installer_init
+prepare_vim_directory
+for directory in .vim/autoload .vim/plugged .config/zsh/omz-custom/plugins; do
+  check_directory "$setup_home/$directory"
+done
 
 # Override with space-separated proxy prefixes; an empty value uses GitHub directly.
 github_proxies=()
-read -r -a github_proxies <<< "${GITHUB_PROXIES-https://ghfast.top https://gh-proxy.com}"
+read -r -a github_proxies <<< "${GITHUB_PROXIES-}"
 
 github_urls() {
   local url="$1" proxy
@@ -53,11 +57,13 @@ github_urls() {
 
 download() {
   local url="$1" out="$2" candidate
+  $offline && return 1
+  command -v curl >/dev/null || return 1
   while IFS= read -r candidate; do
     log "Downloading $candidate"
-    if curl --fail --location --progress-bar --show-error --retry 1 \
+    if curl --fail --location --proto '=https' --proto-redir '=https' --progress-bar --show-error --retry 1 \
       --connect-timeout 15 --max-time 180 --speed-limit 1024 --speed-time 30 \
-      "$candidate" -o "$out"; then
+      "$candidate" -o "$out" && [[ -s "$out" ]]; then
       return 0
     fi
     rm -f -- "$out"
@@ -67,25 +73,9 @@ download() {
 }
 
 git_clone() {
-  local repo_url="$1" dest="$2" candidate stage
-  # Never remove an existing checkout. Each attempt owns a fresh temporary directory.
-  [[ ! -e "$dest" && ! -L "$dest" ]] || return 1
-  while IFS= read -r candidate; do
-    stage=$(mktemp -d "$work_dir/git-clone.XXXXXXXX") || return 1
-    log "Cloning $candidate"
-    if GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 \
-      clone --depth=1 --progress "$candidate" "$stage/repo"; then
-      # Keep future updates independent of the proxy used during installation.
-      if git -C "$stage/repo" remote set-url origin "$repo_url" && \
-        mv "$stage/repo" "$dest"; then
-        rm -rf -- "$stage"
-        return 0
-      fi
-    fi
-    rm -rf -- "$stage"
-    log 'NOTE: Clone failed; trying the next source.'
-  done < <(github_urls "$repo_url")
-  return 1
+  $offline && return 1
+  command -v git >/dev/null || return 1
+  github_clone "$@"
 }
 
 terminal_supports_truecolor() {
@@ -156,10 +146,10 @@ install_packages() {
         return 0
       fi
       for package in "${missing[@]}"; do
-          if ! brew install "$package"; then
-            log "NOTE: $package installation failed; continuing."
-          fi
-        done
+        if ! brew install "$package"; then
+          log "NOTE: $package installation failed; continuing."
+        fi
+      done
       ;;
     Linux)
       for tool in tar gzip; do
@@ -172,29 +162,29 @@ install_packages() {
         if command -v apt-get >/dev/null; then
           run_privileged apt-get update || return 1
           for package in "${missing[@]}"; do
-          if ! run_privileged apt-get install -y "$package"; then
-            log "NOTE: $package installation failed; continuing."
-          fi
-        done
+            if ! run_privileged apt-get install -y "$package"; then
+              log "NOTE: $package installation failed; continuing."
+            fi
+          done
         elif command -v dnf >/dev/null; then
           for package in "${missing[@]}"; do
-          [[ "$package" != vim ]] || package=vim-enhanced
-          if ! run_privileged dnf install -y "$package"; then
-            log "NOTE: $package installation failed; continuing."
-          fi
-        done
+            [[ "$package" != vim ]] || package=vim-enhanced
+            if ! run_privileged dnf install -y "$package"; then
+              log "NOTE: $package installation failed; continuing."
+            fi
+          done
         elif command -v pacman >/dev/null; then
           for package in "${missing[@]}"; do
-          if ! run_privileged pacman -S --needed --noconfirm "$package"; then
-            log "NOTE: $package installation failed; continuing."
-          fi
-        done
+            if ! run_privileged pacman -S --needed --noconfirm "$package"; then
+              log "NOTE: $package installation failed; continuing."
+            fi
+          done
         else
           return 1
         fi
       fi
       if ! command -v starship >/dev/null && [[ ! -x "$setup_home/.local/bin/starship" ]]; then
-        mkdir -p "$setup_home/.local/bin"
+        ensure_directory "$setup_home/.local/bin"
         case "$(uname -m)" in
           x86_64|amd64) arch=x86_64 ;;
           aarch64|arm64) arch=aarch64 ;;
@@ -203,9 +193,8 @@ install_packages() {
         starship_tarball="starship-${arch}-unknown-linux-musl.tar.gz"
         starship_url="https://github.com/starship/starship/releases/latest/download/${starship_tarball}"
         if download "$starship_url" "$work_dir/$starship_tarball"; then
-          if tar -xzf "$work_dir/$starship_tarball" -C "$work_dir" && [[ -f "$work_dir/starship" ]]; then
-            mv "$work_dir/starship" "$setup_home/.local/bin/starship" || return 1
-            chmod +x "$setup_home/.local/bin/starship" || return 1
+          if tar -xzf "$work_dir/$starship_tarball" -C "$work_dir" starship && [[ -f "$work_dir/starship" ]]; then
+            install_file "$work_dir/starship" "$setup_home/.local/bin/starship" 755
           else
             log 'NOTE: Failed to extract Starship tarball.'
             return 1
@@ -231,13 +220,11 @@ install_font() {
     Darwin)
       if [[ -s "$local_font_mono" ]]; then
         log "Found local font: $local_font_mono. Installing without downloading..."
-        mkdir -p "$setup_home/Library/Fonts" || return 1
-        cp "$local_font_mono" "$setup_home/Library/Fonts/" || return 1
+        install_file "$local_font_mono" "$setup_home/Library/Fonts/${local_font_mono##*/}"
         return 0
       elif [[ -s "$local_font" ]]; then
         log "Found local font: $local_font. Installing without downloading..."
-        mkdir -p "$setup_home/Library/Fonts" || return 1
-        cp "$local_font" "$setup_home/Library/Fonts/" || return 1
+        install_file "$local_font" "$setup_home/Library/Fonts/${local_font##*/}"
         return 0
       fi
 
@@ -251,16 +238,14 @@ install_font() {
 
       if [[ -s "$local_font_mono" ]]; then
         log "Found local font: $local_font_mono. Installing without downloading..."
-        mkdir -p "$font_dir" || return 1
-        cp "$local_font_mono" "$font_dir/HackNerdFontMono-Regular.ttf" || return 1
+        install_file "$local_font_mono" "$font_dir/HackNerdFontMono-Regular.ttf"
         if command -v fc-cache >/dev/null; then
           fc-cache -f "$font_dir" || return 1
         fi
         return 0
       elif [[ -s "$local_font" ]]; then
         log "Found local font: $local_font. Installing without downloading..."
-        mkdir -p "$font_dir" || return 1
-        cp "$local_font" "$font_dir/HackNerdFont-Regular.ttf" || return 1
+        install_file "$local_font" "$font_dir/HackNerdFont-Regular.ttf"
         if command -v fc-cache >/dev/null; then
           fc-cache -f "$font_dir" || return 1
         fi
@@ -268,18 +253,18 @@ install_font() {
       fi
 
       # 如果本地没找到，走线上下载逻辑
-      mkdir -p "$font_dir" || return 1
+      ensure_directory "$font_dir"
       for face in Regular Bold Italic BoldItalic; do
         file="HackNerdFont-$face.ttf"
         if [[ ! -s "$font_dir/$file" ]]; then
           download "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/Hack/$face/$file" "$work_dir/$file" || return 1
-          mv "$work_dir/$file" "$font_dir/$file" || return 1
+          install_file "$work_dir/$file" "$font_dir/$file"
           changed=true
         fi
       done
       if [[ ! -s "$font_dir/OFL.txt" ]]; then
         download 'https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.5.1/patched-fonts/Hack/OFL.txt' "$work_dir/OFL.txt" || return 1
-        mv "$work_dir/OFL.txt" "$font_dir/OFL.txt" || return 1
+        install_file "$work_dir/OFL.txt" "$font_dir/OFL.txt"
       fi
       if $changed && command -v fc-cache >/dev/null; then
         fc-cache -f "$font_dir" || return 1
@@ -316,7 +301,7 @@ unicode_fallback() {
 }
 
 brew_ready=false
-if [[ $(uname -s) == Darwin ]]; then
+if ! $offline && [[ $(uname -s) == Darwin ]]; then
   if activate_brew; then
     brew_ready=true
   elif ! $skip_packages; then
@@ -364,11 +349,11 @@ fi
 
 log 'Preparing available shell and editor components...'
 omz_dir="$setup_home/.oh-my-zsh"
-custom_plugins="$omz_dir/custom/plugins"
+custom_plugins="$setup_home/.config/zsh/omz-custom/plugins"
 omz_ready=false
 if command -v zsh >/dev/null; then
-  if [[ ! -e "$omz_dir" ]] && command -v git >/dev/null; then
-    if git_clone https://github.com/ohmyzsh/ohmyzsh.git "$work_dir/oh-my-zsh"; then
+  if [[ ! -e "$omz_dir" && ! -L "$omz_dir" ]] && command -v git >/dev/null; then
+    if git_clone git@github.com:ohmyzsh/ohmyzsh.git "$work_dir/oh-my-zsh"; then
       mv "$work_dir/oh-my-zsh" "$omz_dir"
     else
       log 'NOTE: Oh My Zsh installation failed; using plain Zsh.'
@@ -396,18 +381,19 @@ install_omz_plugin() {
 }
 if $omz_ready; then
   for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
-    if ! install_omz_plugin "$plugin" "https://github.com/zsh-users/$plugin.git"; then
+    if ! install_omz_plugin "$plugin" "git@github.com:zsh-users/$plugin.git"; then
       log "NOTE: $plugin unavailable; skipping plugin."
     fi
   done
   if [[ ! -f "$custom_plugins/env/env.plugin.zsh" && ! -f "$omz_dir/plugins/env/env.plugin.zsh" ]]; then
-    mkdir -p "$custom_plugins/env"
-    cat > "$custom_plugins/env/env.plugin.zsh" <<'ENV_PLUGIN'
+    ensure_directory "$custom_plugins/env"
+    cat > "$work_dir/env.plugin.zsh" <<'ENV_PLUGIN'
 # Optional user environment settings, loaded before the remaining OMZ plugins.
 typeset -U path
 path=("$HOME/.local/bin" $path)
 [[ ! -r "$HOME/.config/zsh/env.zsh" ]] || source "$HOME/.config/zsh/env.zsh"
 ENV_PLUGIN
+    install_file "$work_dir/env.plugin.zsh" "$custom_plugins/env/env.plugin.zsh"
   fi
 fi
 
@@ -419,16 +405,6 @@ if $editor_ready; then
     log 'NOTE: vim-plug unavailable; editors will use built-in functionality.'
   fi
 fi
-
-backup_root="$setup_home/.config/omz-starship-vim-backups"
-mkdir -p "$backup_root"
-backup_dir=$(mktemp -d "$backup_root/$(date +%Y%m%d-%H%M%S).XXXXXXXX")
-for file in .zshrc .vimrc .vim/autoload/plug.vim .config/starship.toml .config/nvim/init.vim .config/nvim/init.lua; do
-  if [[ -e "$setup_home/$file" || -L "$setup_home/$file" ]]; then
-    mkdir -p "$backup_dir/$(dirname "$file")"
-    cp -pL "$setup_home/$file" "$backup_dir/$file"
-  fi
-done
 
 cat > "$work_dir/zshrc" <<'ZSHRC'
 # Generated by install.sh. Previous configuration is backed up.
@@ -448,6 +424,7 @@ if [[ -n "$NVM_BIN" && -x "$NVM_BIN/node" ]]; then
   path=("$NVM_BIN" $path)
 fi
 export ZSH="$HOME/.oh-my-zsh"
+export ZSH_CUSTOM="$HOME/.config/zsh/omz-custom"
 ZSH_THEME=""
 plugins=(
   aliases
@@ -870,31 +847,24 @@ cat > "$work_dir/nvim-init.vim" <<'NVIM'
 execute 'source ' . fnameescape(fnamemodify(expand('<sfile>:p'), ':h:h:h') . '/.vimrc')
 NVIM
 
-# Replace only configurations for available components; symlink targets stay untouched.
+# Validate generated syntax before replacing any startup configuration.
 if command -v zsh >/dev/null; then
-  mv "$work_dir/zshrc" "$setup_home/.zshrc"
-  if ! zsh -n "$setup_home/.zshrc"; then
-    log 'NOTE: Zsh verification failed; other components are configured.'
-  fi
+  zsh -n "$work_dir/zshrc" || die 'Generated Zsh configuration failed validation.'
+  install_file "$work_dir/zshrc" "$setup_home/.zshrc"
 fi
 if $starship_ready; then
-  mkdir -p "$setup_home/.config"
-  mv "$work_dir/starship.toml" "$setup_home/.config/starship.toml"
+  install_file "$work_dir/starship.toml" "$setup_home/.config/starship.toml"
 fi
 if $editor_ready; then
-  mkdir -p "$setup_home/.vim/autoload"
-  mv "$work_dir/vimrc" "$setup_home/.vimrc"
+  install_file "$work_dir/vimrc" "$setup_home/.vimrc"
   if [[ -s "$work_dir/plug.vim" ]]; then
-    mv "$work_dir/plug.vim" "$setup_home/.vim/autoload/plug.vim"
+    install_file "$work_dir/plug.vim" "$setup_home/.vim/autoload/plug.vim"
   fi
 fi
 if command -v nvim >/dev/null; then
-  mkdir -p "$setup_home/.config/nvim"
-  # init.lua conflicts with init.vim; its previous contents are already backed up.
-  if [[ -e "$setup_home/.config/nvim/init.lua" || -L "$setup_home/.config/nvim/init.lua" ]]; then
-    rm -- "$setup_home/.config/nvim/init.lua"
-  fi
-  mv "$work_dir/nvim-init.vim" "$setup_home/.config/nvim/init.vim"
+  # Both init files cannot coexist. Preserve init.lua, including broken links.
+  backup_path "$setup_home/.config/nvim/init.lua"
+  install_file "$work_dir/nvim-init.vim" "$setup_home/.config/nvim/init.vim"
 fi
 
 vim_repositories=(
@@ -915,27 +885,29 @@ vim_repositories=(
 )
 if $editor_ready && [[ -s "$setup_home/.vim/autoload/plug.vim" ]]; then
   if command -v git >/dev/null; then
-    log 'Installing missing shared Vim/Neovim plugins through GitHub proxies...'
+    log 'Installing missing shared Vim/Neovim plugins through GitHub SSH...'
     mkdir -p "$setup_home/.vim/plugged"
     for repository in "${vim_repositories[@]}"; do
       plugin="${repository##*/}"
       if [[ -d "$setup_home/.vim/plugged/$plugin/.git" ]]; then
         continue
       fi
-      if ! git_clone "https://github.com/$repository.git" "$setup_home/.vim/plugged/$plugin"; then
+      if ! git_clone "git@github.com:$repository.git" "$setup_home/.vim/plugged/$plugin"; then
         log "NOTE: $plugin unavailable; continuing."
       fi
     done
     # vim-plug discovers the cloned plugins on startup. Generate their help tags
-    # without letting PlugInstall bypass the proxy retry order for failed clones.
-    vim_log="$backup_dir/PlugInstall.log"
+    # without letting PlugInstall retry failed clones over HTTPS.
+    vim_log="$work_dir/PlugInstall.log"
     if command -v vim >/dev/null; then
       editor=(vim -Nu "$setup_home/.vimrc" -n -es -i NONE "-V1$vim_log")
     else
       editor=(nvim --headless -u "$setup_home/.config/nvim/init.vim" -i NONE "-V1$vim_log")
     fi
     if ! "${editor[@]}" '+silent! helptags ALL' '+qa!'; then
-      log "NOTE: Editor plugin verification failed; see $vim_log."
+      ensure_backup
+      cp "$vim_log" "$backup_dir/PlugInstall.log"
+      log "NOTE: Editor plugin verification failed; see $backup_dir/PlugInstall.log."
     fi
   else
     log 'NOTE: Git unavailable; skipping editor plugin downloads.'
@@ -947,7 +919,7 @@ if command -v nvim >/dev/null; then
   fi
 fi
 
-log "Setup finished for available components. Previous configuration: $backup_dir"
+installer_summary
 printf '%s\n' \
   'Unavailable tools/plugins were skipped; rerun later to install them.' \
   'Vim/Neovim share 14 plugins. Manage with :PlugStatus / :PlugUpdate when vim-plug is available.' \

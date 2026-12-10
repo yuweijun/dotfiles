@@ -12,12 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 class InstallerTests(unittest.TestCase):
     def run_helpers(self, body):
         source = (ROOT / 'install.sh').read_text()
-        helpers = source[source.index('github_proxies='):source.index('run_privileged()')]
+        helpers = (ROOT / 'lib/git-clone.sh').read_text() + '\n' + source[source.index('github_proxies='):source.index('run_privileged()')]
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, COLORTERM='', TERM='xterm-256color',
                        GITHUB_PROXIES='https://proxy-one https://proxy-two', TEST_DIR=directory)
             result = subprocess.run(['bash', '-c', 'set -euo pipefail\n'
-                                     'log() { :; }\nwork_dir="$TEST_DIR"\n'
+                                     'log() { :; }\noffline=false\nwork_dir="$TEST_DIR"\n'
                                      + helpers + '\n' + body],
                                     env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -37,44 +37,64 @@ infocmp() { return 1; }; tput() { echo 16777216; }; terminal_supports_truecolor
 tput() { return 1; }; ! terminal_supports_truecolor
 ''')
 
-    def test_git_proxy_order_cleanup_and_canonical_origin(self):
-        self.run_helpers('''
-git() {
-  while [[ "$1" == -c ]]; do shift 2; done
-  case "$1" in
-    clone)
-      local url="$4" dest="$5"
-      printf '%s\\n' "$url" >> "$TEST_DIR/attempts"
-      [[ ! -e "$dest" ]]
-      mkdir -p "$dest/.git"
-      [[ "$url" == https://github.com/org/repo.git ]] ;;
-    -C) [[ "$3 $4 $5 $6" == 'remote set-url origin https://github.com/org/repo.git' ]] ;;
-  esac
-}
-git_clone https://github.com/org/repo.git "$TEST_DIR/repo"
-[[ -d "$TEST_DIR/repo/.git" ]]
-expected=$'https://proxy-one/https://github.com/org/repo.git\\nhttps://proxy-two/https://github.com/org/repo.git\\nhttps://github.com/org/repo.git'
-[[ "$(cat "$TEST_DIR/attempts")" == "$expected" ]]
-! git_clone https://github.com/org/repo.git "$TEST_DIR/repo"
-[[ -d "$TEST_DIR/repo/.git" ]]
-''')
-
-    def test_git_stops_after_success_and_cleans_total_failure(self):
-        self.run_helpers('''
+    def test_git_uses_ssh_without_http_proxies_and_preserves_existing_repo(self):
+        self.run_helpers("""
 git() {
   while [[ "$1" == -c ]]; do shift 2; done
   [[ "$1" == clone ]] || return 0
+  local url="$4" dest="$5"
+  printf '%s\\n' "$url" >> "$TEST_DIR/attempts"
+  [[ ! -e "$dest" ]]
+  mkdir -p "$dest/.git"
+  [[ "$url" == git@github.com:org/repo.git ]]
+}
+git_clone git@github.com:org/repo.git "$TEST_DIR/repo"
+[[ -d "$TEST_DIR/repo/.git" ]]
+[[ "$(cat "$TEST_DIR/attempts")" == git@github.com:org/repo.git ]]
+! git_clone git@github.com:org/repo.git "$TEST_DIR/repo"
+[[ "$(wc -l < "$TEST_DIR/attempts")" -eq 1 ]]
+[[ -d "$TEST_DIR/repo/.git" ]]
+""")
+
+    def test_git_cleans_failed_clone(self):
+        self.run_helpers("""
+git() {
+  while [[ "$1" == -c ]]; do shift 2; done
+  mkdir -p "$5/.git"
+  return 1
+}
+! git_clone git@github.com:org/repo.git "$TEST_DIR/failed"
+[[ ! -e "$TEST_DIR/failed" ]]
+[[ -z "$(find "$TEST_DIR" -name '.git-clone.*' -print)" ]]
+""")
+
+    def test_clone_ssh_then_proxies_then_direct_https(self):
+        self.run_helpers("""
+git() {
+  while [[ "$1" == -c ]]; do shift 2; done
+  [[ "$1" == clone ]] || return 0
+  [[ ! -e "$5" ]]
   echo "$4" >> "$TEST_DIR/attempts"
   mkdir -p "$5/.git"
-  [[ "$4" == "$success_url" ]]
+  [[ "$4" == https://github.com/org/repo.git ]]
 }
-success_url=https://proxy-two/https://github.com/org/repo.git
-git_clone https://github.com/org/repo.git "$TEST_DIR/repo"
+git_clone git@github.com:org/repo.git "$TEST_DIR/repo"
+expected=$'git@github.com:org/repo.git\\nhttps://proxy-one/https://github.com/org/repo.git\\nhttps://proxy-two/https://github.com/org/repo.git\\nhttps://github.com/org/repo.git'
+[[ "$(cat "$TEST_DIR/attempts")" == "$expected" ]]
+[[ -d "$TEST_DIR/repo/.git" ]]
+[[ -z "$(find "$TEST_DIR" -name '.git-clone.*' -print)" ]]
+""")
+
+    def test_submodules_fall_back_from_ssh_to_proxy(self):
+        self.run_helpers("""
+git() {
+  echo "$*" >> "$TEST_DIR/attempts"
+  [[ "$*" == *url.https://proxy-one/https://github.com/.insteadOf=https://github.com/* ]]
+}
+github_submodules "$TEST_DIR"
 [[ "$(wc -l < "$TEST_DIR/attempts")" -eq 2 ]]
-success_url=none
-! git_clone https://github.com/org/repo.git "$TEST_DIR/failed"
-[[ ! -e "$TEST_DIR/failed" ]]
-''')
+[[ "$(head -n 1 "$TEST_DIR/attempts")" == *url.git@github.com:.insteadOf=https://github.com/* ]]
+""")
 
     def test_disabled_proxies_and_non_github_urls(self):
         self.run_helpers('''
@@ -154,7 +174,7 @@ fi
                 self.assertIn('silent! colorscheme molokai', vimrc)
                 self.assertNotIn('\nset termguicolors\n', vimrc)
                 clones = (home / 'clones').read_text().splitlines()
-                self.assertTrue(all(url.startswith('https://proxy-one/') for url in clones))
+                self.assertTrue(all(url.startswith('git@github.com:') for url in clones))
                 self.assertEqual(len(list((home / '.vim/plugged').iterdir())), 14)
                 result = subprocess.run(['vim', '-Nu', str(home / '.vimrc'), '-n', '-es',
                                          '-i', 'NONE', '+qa!'], capture_output=True, text=True)

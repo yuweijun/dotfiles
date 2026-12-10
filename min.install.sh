@@ -1,33 +1,9 @@
-#!/bin/bash
-
-# set -e
-# set -x
-
-cd "$(dirname $0)"
-export DIR="$(pwd)"
-
-if [ -d '.git' ]; then
-    git submodule update --init --recursive
-    git submodule foreach git checkout
-fi
-
-if [[ "${SHELL}" =~ "zsh" ]]; then
-    export RCFILE="${HOME}/.zshrc"
-    mv ${RCFILE} ${RCFILE}.bak
-    cp ${DIR}/zsh-custom/templates/powerlevel10k.zsh-template ${RCFILE}
-    ./config/oh-my-zsh.sh
-else
-    export RCFILE="${HOME}/.bashrc"
-    ./config/bash-it.sh
-fi
-
-if [ ! -e "${HOME}/.after.vimrc" ]; then
-    ln -sfn "${DIR}/vim" ~/.vim
-    mkdir -p ~/.config/nvim ~/.local/share/nvim/site
-    mkdir -p ~/.vim/tmp/backup ~/.vim/tmp/swap ~/.vim/tmp/undo
-
-    ln -sfn "${DIR}/vim/pack" "${HOME}/.local/share/nvim/site/pack"
-    ln -sfn "${DIR}/vim/server.vimrc" "${HOME}/.config/nvim/init.vim"
-    ln -sfn "${DIR}/vim/server.vimrc" "${HOME}/.vimrc"
-fi
-
+#!/usr/bin/env bash
+# Repository configuration profile; all writes use the shared safety helpers.
+set -Eeuo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib/installer-common.sh
+source "$script_dir/lib/installer-common.sh"
+# shellcheck source=lib/installer-profiles.sh
+source "$script_dir/lib/installer-profiles.sh"
+install_profile minimal "$@"

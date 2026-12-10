@@ -80,3 +80,5 @@ work
 
 .sts4-cache
 
+__pycache__
+
