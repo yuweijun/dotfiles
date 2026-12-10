@@ -400,8 +400,10 @@ fi
 if $editor_ready; then
   if [[ -s "$setup_home/.vim/autoload/plug.vim" ]]; then
     cp "$setup_home/.vim/autoload/plug.vim" "$work_dir/plug.vim"
-  elif ! download https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim "$work_dir/plug.vim"; then
-    rm -f -- "$work_dir/plug.vim"
+  elif git_clone git@github.com:junegunn/vim-plug.git "$work_dir/vim-plug" &&
+      [[ -s "$work_dir/vim-plug/plug.vim" ]]; then
+    cp "$work_dir/vim-plug/plug.vim" "$work_dir/plug.vim"
+  else
     log 'NOTE: vim-plug unavailable; editors will use built-in functionality.'
   fi
 fi

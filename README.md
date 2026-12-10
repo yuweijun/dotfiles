@@ -75,7 +75,9 @@ GITHUB_PROXIES="" ./install.sh
 Installer Git clones try GitHub SSH first, then HTTPS through each configured
 GITHUB_PROXIES prefix, then direct HTTPS. Recursive submodule initialization
 uses the same order. Failed clone attempts use separate temporary directories.
-File downloads also use the configured HTTPS proxy order. Existing
+File downloads also use the configured HTTPS proxy order.
+The main installer bootstraps vim-plug by cloning junegunn/vim-plug in this
+same order and copying plug.vim from the checkout. Existing plug.vim files and
 plugin checkouts are reused; rerunning an installer does not update them.
 
 Run installer regression tests without installing packages:

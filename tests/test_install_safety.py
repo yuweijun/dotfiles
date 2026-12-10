@@ -39,6 +39,56 @@ class InstallerSafetyTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def stub_vim_plug_clone(self, mode='ssh'):
+        self.stub('uname', 'echo Linux')
+        self.env['TEST_PLUG_CLONE_MODE'] = mode
+        self.env['GITHUB_PROXIES'] = 'https://proxy.example'
+        self.stub('git', """
+while [[ "$1" == -c ]]; do shift 2; done
+[[ "$1" == clone ]] || exit 0
+url="$4"
+destination="$5"
+mkdir -p "$destination/.git"
+case "$url" in
+  *junegunn/vim-plug.git)
+    echo "$url" >> "$SETUP_HOME/plug-clones"
+    if [[ "$TEST_PLUG_CLONE_MODE" == proxy && "$url" == git@* ]]; then
+      exit 1
+    fi
+    if [[ "$TEST_PLUG_CLONE_MODE" != missing ]]; then
+      echo '" vim-plug fixture' > "$destination/plug.vim"
+    fi
+    ;;
+esac
+""")
+
+    def test_vim_plug_bootstrap_uses_ssh_and_reuses_existing_file(self):
+        self.stub_vim_plug_clone()
+        result = self.run_installer('install.sh', '--skip-packages')
+        installed = self.home / '.vim/autoload/plug.vim'
+        self.assertEqual(installed.read_text(), '" vim-plug fixture\n')
+        attempts = self.home / 'plug-clones'
+        self.assertEqual(attempts.read_text().splitlines(), ['git@github.com:junegunn/vim-plug.git'])
+        self.assertNotIn('raw.githubusercontent.com/junegunn/vim-plug', result.stdout)
+        self.assertFalse((self.home / 'network').exists())
+        self.run_installer('install.sh', '--skip-packages')
+        self.assertEqual(len(attempts.read_text().splitlines()), 1)
+
+    def test_vim_plug_bootstrap_falls_back_to_https_proxy(self):
+        self.stub_vim_plug_clone('proxy')
+        self.run_installer('install.sh', '--skip-packages')
+        self.assertEqual((self.home / 'plug-clones').read_text().splitlines(), [
+            'git@github.com:junegunn/vim-plug.git',
+            'https://proxy.example/https://github.com/junegunn/vim-plug.git'])
+        self.assertEqual((self.home / '.vim/autoload/plug.vim').read_text(),
+                         '" vim-plug fixture\n')
+
+    def test_vim_plug_checkout_without_bootstrap_file_is_reported(self):
+        self.stub_vim_plug_clone('missing')
+        result = self.run_installer('install.sh', '--skip-packages')
+        self.assertIn('vim-plug unavailable', result.stdout)
+        self.assertFalse((self.home / '.vim/autoload/plug.vim').exists())
+
     def test_help_and_invalid_options_have_no_side_effects(self):
         for name in ('install.sh', 'min.install.sh', 'huge.install.sh'):
             self.assertIn('Usage:', self.run_installer(name, '--help').stdout)
