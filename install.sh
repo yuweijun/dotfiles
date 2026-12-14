@@ -833,12 +833,65 @@ set background=dark
 " 如果颜色异常，可以取消下面这行的注释。
 " set termguicolors
 
-set number
+set encoding=utf-8
+set autoindent
+set autoread
+set backspace=2
+set belloff=all
+set binary
+set completeopt=longest,menu
+set cursorline
+set fsync
 set hidden
+set history=10000
+set ignorecase
+set smartcase
+set incsearch
+set imsearch=0
+set laststatus=2
+set list
+set modelines=0
+set nrformats=bin,hex
+set noendofline
+set relativenumber
+set number
+set numberwidth=3
+set winwidth=80
+set ruler
+set visualbell
+set showcmd
+set secure
+set matchtime=2
+set tabstop=4
+set softtabstop=4
+set shiftwidth=4
 set expandtab
-set tabstop=2
-set softtabstop=2
-set shiftwidth=2
+set wrap
+set formatoptions=qrmn1M
+set nolazyredraw
+set listchars=tab:▸\ ,extends:❯,precedes:❮,trail:␣
+set showbreak=↪
+set notimeout
+set ttimeout
+set ttimeoutlen=10
+set textwidth=0
+set wildmenu
+set wildmode=full
+set undofile
+set undolevels=3000
+set undoreload=10000
+set backup
+set noswapfile
+let &undodir = s:vim_home . '/tmp/undo//'
+let &backupdir = s:vim_home . '/tmp/backup//'
+let &directory = s:vim_home . '/tmp/swap//'
+
+for s:state_dir in ['undo', 'backup', 'swap']
+  let s:state_path = s:vim_home . '/tmp/' . s:state_dir
+  if !isdirectory(s:state_path)
+    call mkdir(s:state_path, 'p', 0700)
+  endif
+endfor
 
 " 使用 silent! 防止未安装主题时启动报错中断
 silent! colorscheme molokai

@@ -10,6 +10,38 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class InstallerSafetyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('vim') or shutil.which('nvim'), 'Editor required')
+    def test_editor_state_directories_are_created_in_installation_home(self):
+        self.run_installer('install.sh', '--offline')
+        login_home = self.base / 'login home'
+        login_home.mkdir()
+        env = dict(self.env, HOME=str(login_home))
+        for editor in ('vim', 'nvim'):
+            executable = shutil.which(editor)
+            if not executable:
+                continue
+            with self.subTest(editor=editor):
+                state = self.home / '.vim/tmp'
+                if state.exists():
+                    shutil.rmtree(state)
+                config = self.home / ('.vimrc' if editor == 'vim' else '.config/nvim/init.vim')
+                output = self.home / 'state-options'
+                command = [executable, '-u', str(config), '-i', 'NONE']
+                command += ['-n', '-es'] if editor == 'vim' else ['--headless']
+                command += ["+call writefile([&undodir, &backupdir, &directory], '"
+                            + str(output) + "')", '+qa!']
+                for _ in range(2):
+                    result = subprocess.run(command, env=env, capture_output=True,
+                                            text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn('Error detected', result.stderr)
+                    for name in ('undo', 'backup', 'swap'):
+                        self.assertTrue((state / name).is_dir())
+                    self.assertEqual(output.read_text().splitlines(),
+                                     [str(state.resolve() / name) + '//'
+                                      for name in ('undo', 'backup', 'swap')])
+                    self.assertFalse((login_home / '.vim').exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='dotfiles tests ')
         self.addCleanup(self.temp.cleanup)
